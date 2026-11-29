@@ -469,6 +469,7 @@ async function diffWithMap(
         bridged,
         enforceDrift: settings.enforceDrift,
         importing: await importingThreads(link, settings, deps),
+        now,
     });
     const historyLocked = historyLocks(source.channels, {
         ready: links?.historyReady,

@@ -65,6 +65,15 @@ The base records what bifröst wrote. Its own writes on either side, the
 reopen and re-archive steps included, therefore never count as a person's
 edit.
 
+An inactivity archive is not a person's edit either. Fluxer archives a
+thread once its latest activity plus its auto-archive minutes has passed
+(`fluxer_api` `KVThreadAutoArchiveQueueService.threadAutoArchiveDueAt`), and
+Discord does the same on its own timer. A Fluxer thread that is archived and
+has been idle for its whole auto-archive time is therefore not written back,
+and not reported as drift (`threadSettings.ts` `archivedWhileIdle`). Each side
+archives an idle thread by itself. An archive made sooner is still written
+back.
+
 History import opens and closes Fluxer threads on its own:
 
 - While a thread's import is not done, its write-backs wait. Discord edits

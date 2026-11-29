@@ -1,7 +1,8 @@
+import { snowflakeTime } from './adopt';
 import type { FieldChange, Finding, JsonValue, PlanOp } from './ops';
 import type { Fields } from './project';
 import type { ChannelSnap, ThreadSnap } from './snapshot';
-import { THREAD_ONLY_TYPES } from './snapshot';
+import { lastActivityId, THREAD_ONLY_TYPES } from './snapshot';
 
 /**
  * Thread and forum post settings sync both ways; the rest of the server
@@ -47,6 +48,27 @@ export interface ThreadCompare {
     readonly drifted: readonly string[];
 }
 
+const MINUTE_MS = 60_000;
+
+/**
+ * True when the thread is archived and has been idle for its whole
+ * auto-archive time, so its platform's inactivity sweep may have archived
+ * it. Fluxer archives a thread once its latest activity plus the
+ * auto-archive minutes has passed (fluxer_api KVThreadAutoArchiveQueueService
+ * threadAutoArchiveDueAt); Discord does the same on its own timer. Such an
+ * archive is not a person's edit, so it is never written back: each side
+ * archives an idle thread by itself.
+ */
+export function archivedWhileIdle(thread: ThreadSnap, now: Date): boolean {
+    const minutes = thread.autoArchiveDuration;
+    if (!thread.archived || minutes === undefined || minutes <= 0) {
+        return false;
+    }
+    const lastActivity = snowflakeTime(lastActivityId(thread));
+    if (lastActivity === null) return false;
+    return now.getTime() >= lastActivity + minutes * MINUTE_MS;
+}
+
 const same = (a: unknown, b: unknown) =>
     JSON.stringify(a) === JSON.stringify(b);
 
@@ -80,32 +102,46 @@ interface Compared {
     drifted: string[];
 }
 
+/** Which destination moves count, and which may be written back. */
+export interface CompareRules {
+    /** Fields a destination edit may be written back for. */
+    readonly writable: ReadonlySet<string>;
+    /**
+     * Fields whose destination move is not a person's edit (an inactivity
+     * archive): neither written back nor reported.
+     */
+    readonly quiet?: ReadonlySet<string>;
+}
+
 /** Sorts one differing field into the compare result. */
 function sortField(
     out: Compared,
     field: string,
     pair: { source: JsonValue; dest: JsonValue },
     mover: Mover,
-    writable: ReadonlySet<string>
+    rules: CompareRules
 ): void {
     const { source, dest } = pair;
+    const quiet = rules.quiet?.has(field) === true;
+    if (mover === 'destination' && quiet) return;
     if (mover === 'source' || mover === 'both') {
         out.forward.push({ field, from: dest, to: source });
         if (mover === 'both') out.conflicts.push(field);
-    } else if (mover === 'destination' && writable.has(field)) {
+    } else if (mover === 'destination' && rules.writable.has(field)) {
         out.back.push({ field, from: source, to: dest });
     } else out.drifted.push(field);
 }
 
 /**
- * Compares a thread's projected fields three ways. `writable` names the
- * fields a destination edit may be written back for.
+ * Compares a thread's projected fields three ways. `rules` names the
+ * fields a destination edit may be written back for, and the destination
+ * moves that are not a person's edit.
  */
 export function compareThread(
     source: Fields,
     dest: Fields,
     base: Fields | null,
-    writable: ReadonlySet<string>
+    rules: CompareRules
 ): ThreadCompare {
     const out: Compared = {
         forward: [],
@@ -124,7 +160,7 @@ export function compareThread(
             continue;
         }
         const mover = moverOf(field, value, other, base);
-        sortField(out, field, { source: value, dest: other }, mover, writable);
+        sortField(out, field, { source: value, dest: other }, mover, rules);
     }
     return out;
 }
