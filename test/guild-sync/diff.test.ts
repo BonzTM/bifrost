@@ -5,7 +5,10 @@ import { PermissionFlagsBits } from 'discord.js';
 import { compareFields, diff, type DiffInput } from '../../src/guild-sync/diff';
 import type { PlanOp } from '../../src/guild-sync/ops';
 import type { ThreadSnap } from '../../src/guild-sync/snapshot';
-import { compareThread } from '../../src/guild-sync/threadSettings';
+import {
+    archivedWhileIdle,
+    compareThread,
+} from '../../src/guild-sync/threadSettings';
 import {
     D_GUILD,
     F_GUILD,
@@ -17,6 +20,11 @@ import {
 } from './fixtures';
 
 const bits = (value: bigint) => value.toString();
+
+const HOUR = 60 * 60_000;
+/** A snowflake made at `ms` (the Discord and Fluxer epoch). */
+const snowflakeAt = (ms: number) =>
+    ((BigInt(ms) - BigInt(1420070400000)) << BigInt(22)).toString();
 
 function input(overrides: Partial<DiffInput> = {}): DiffInput {
     return {
@@ -553,6 +561,31 @@ describe('thread settings, both ways', () => {
         ]);
     });
 
+    it('does not write back a Fluxer inactivity archive', () => {
+        const now = new Date(Date.UTC(2026, 10, 29, 6, 0, 0));
+        const lastMessageId = snowflakeAt(now.getTime() - 48 * HOUR);
+        const result = diff({
+            ...pair({ lastMessageId }, { archived: true, lastMessageId }),
+            now,
+        });
+        assert.deepEqual(threadOps(result), []);
+        assert.deepEqual(findingsOf(result), []);
+    });
+
+    it('writes back an archive made before the thread was idle', () => {
+        const now = new Date(Date.UTC(2026, 10, 29, 6, 0, 0));
+        const lastMessageId = snowflakeAt(now.getTime() - HOUR);
+        const result = diff({
+            ...pair({ lastMessageId }, { archived: true, lastMessageId }),
+            now,
+        });
+        const [op] = threadOps(result);
+        assert.ok(op?.op === 'write-back');
+        assert.deepEqual(op.changes, [
+            { field: 'archived', from: false, to: true },
+        ]);
+    });
+
     it('holds write-backs while the thread’s history import runs', () => {
         const result = diff({
             ...pair({ name: 'Renamed' }, { archived: true }),
@@ -569,7 +602,7 @@ describe('thread settings, both ways', () => {
 });
 
 describe('compareThread', () => {
-    const all = new Set(['name', 'locked']);
+    const all = { writable: new Set(['name', 'locked']) };
 
     it('reports a difference as drift when there is no base', () => {
         const result = compareThread({ name: 'a' }, { name: 'b' }, null, all);
@@ -595,5 +628,46 @@ describe('compareThread', () => {
         );
         assert.deepEqual(result.back, []);
         assert.deepEqual(result.drifted, ['invitable']);
+    });
+
+    it('neither writes back nor reports a quiet destination move', () => {
+        const result = compareThread(
+            { archived: false },
+            { archived: true },
+            { archived: false },
+            { writable: new Set(['archived']), quiet: new Set(['archived']) }
+        );
+        assert.deepEqual(result.back, []);
+        assert.deepEqual(result.drifted, []);
+        assert.deepEqual(result.forward, []);
+    });
+});
+
+describe('archivedWhileIdle', () => {
+    const NOW = new Date(Date.UTC(2026, 10, 29, 6, 0, 0));
+    const idleThread = (hoursIdle: number, archived = true): ThreadSnap => ({
+        id: snowflakeAt(NOW.getTime() - 30 * 24 * HOUR),
+        parentId: 'forum',
+        name: 'post',
+        archived,
+        locked: false,
+        tags: [],
+        autoArchiveDuration: 4320,
+        lastMessageId: snowflakeAt(NOW.getTime() - hoursIdle * HOUR),
+    });
+
+    it('is true once the thread was idle for its auto-archive time', () => {
+        assert.equal(archivedWhileIdle(idleThread(72), NOW), true);
+        assert.equal(archivedWhileIdle(idleThread(200), NOW), true);
+    });
+
+    it('is false for an archive inside the auto-archive time', () => {
+        assert.equal(archivedWhileIdle(idleThread(71), NOW), false);
+    });
+
+    it('is false for an open thread or one without an auto-archive time', () => {
+        assert.equal(archivedWhileIdle(idleThread(200, false), NOW), false);
+        const thread = { ...idleThread(200), autoArchiveDuration: undefined };
+        assert.equal(archivedWhileIdle(thread, NOW), false);
     });
 });

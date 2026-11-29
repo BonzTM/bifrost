@@ -36,6 +36,7 @@ import {
     copyType,
 } from './snapshot';
 import {
+    archivedWhileIdle,
     compareThread,
     planThreadPair,
     writableFields,
@@ -98,7 +99,16 @@ export interface DiffInput {
      * on its own (history/importer.ts whileOpen).
      */
     readonly importing?: ReadonlySet<string>;
+    /**
+     * The cycle's time. With it, a destination thread archived after its
+     * auto-archive time of inactivity is not written back
+     * (threadSettings.ts archivedWhileIdle).
+     */
+    readonly now?: Date;
 }
+
+/** The field an inactivity archive moves. */
+const IDLE_ARCHIVE: ReadonlySet<string> = new Set(['archived']);
 
 /**
  * A mapped source object the diff would sync, whose destination copy is
@@ -800,7 +810,7 @@ function holdUnbridgedPosts(
  * edits go to the destination, destination edits back to the source.
  */
 function threadPlanner(input: DiffInput, ctx: ProjectionContext, out: Out) {
-    const { source, destination, importing } = input;
+    const { source, destination, importing, now } = input;
     const sourceChannels = new Map(source.channels.map((c) => [c.id, c]));
     const destChannels = new Map(destination.channels.map((c) => [c.id, c]));
     return (
@@ -815,11 +825,12 @@ function threadPlanner(input: DiffInput, ctx: ProjectionContext, out: Out) {
             source: sourceChannels.get(item.parentId),
             dest: destChannels.get(dest.parentId),
         });
+        const idle = now !== undefined && archivedWhileIdle(dest, now);
         const compared = compareThread(
             projectSourceThread(item, ctx),
             projectDestThread(dest),
             base,
-            writable
+            { writable, quiet: idle ? IDLE_ARCHIVE : undefined }
         );
         const pair = {
             sourceId: item.id,
